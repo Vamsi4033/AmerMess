@@ -1,0 +1,935 @@
+/*
+ * IMPORTANT — FIREBASE CONSOLE SETUP STEPS AFTER STEP 3:
+ * 1. Open Firebase Console -> Firestore Database -> Rules -> paste this file's contents -> Publish.
+ * 2. Note: The Firestore database may currently be in test mode (open); publishing these rules is what makes every mess private.
+ */
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && !id.matches('.*[/\\\\].*');
+    }
+
+    function memberDoc(messId, userId) {
+      return /databases/$(database)/documents/mess_members/$(messId + '_' + userId);
+    }
+
+    function isActiveMemberOf(messId) {
+      return isSignedIn()
+        && isValidId(messId)
+        && exists(memberDoc(messId, request.auth.uid))
+        && get(memberDoc(messId, request.auth.uid)).data.status == 'active';
+    }
+
+    function isActiveManagerOf(messId) {
+      return isActiveMemberOf(messId)
+        && get(memberDoc(messId, request.auth.uid)).data.role == 'manager';
+    }
+
+    function isUserActiveMemberOf(messId, userId) {
+      return isValidId(userId)
+        && exists(memberDoc(messId, userId))
+        && get(memberDoc(messId, userId)).data.status == 'active';
+    }
+
+    function isUserActiveManagerOf(messId, userId) {
+      return isUserActiveMemberOf(messId, userId)
+        && get(memberDoc(messId, userId)).data.role == 'manager';
+    }
+
+    function isValidMealOffList(items, minSize) {
+      return items is list
+        && items.size() >= minSize
+        && items.size() <= 3
+        && items.hasOnly(['breakfast', 'lunch', 'dinner']);
+    }
+
+    function hasNoActiveMess(userId) {
+      let userPath = /databases/$(database)/documents/users/$(userId);
+      return !exists(userPath)
+        || !('activeMessId' in get(userPath).data)
+        || get(userPath).data.activeMessId == '';
+    }
+
+    function isValidInviteCodeFormat(code) {
+      return code is string && code.matches('^MES-[A-Z0-9]{6}$');
+    }
+
+    function isValidPhotoUrl(url) {
+      return url is string
+        && url.size() <= 2048
+        && !(url.size() >= 5 && url[0:5] == 'data:');
+    }
+
+    function isValidPhotoData(dataUri) {
+      return dataUri is string
+        && (dataUri == '' || (dataUri.size() >= 11 && dataUri.size() <= 400000 && dataUri[0:11] == 'data:image/'));
+    }
+
+    function isValidUserCreate(data) {
+      return data.keys().hasAll(['name', 'phone', 'email', 'createdAt'])
+        && data.keys().hasOnly(['name', 'phone', 'email', 'createdAt', 'activeMessId', 'photoUrl', 'photoData'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.phone is string && data.phone.size() <= 30
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && (!('activeMessId' in data) || data.activeMessId == '')
+        && (!('photoUrl' in data) || isValidPhotoUrl(data.photoUrl))
+        && (!('photoData' in data) || isValidPhotoData(data.photoData));
+    }
+
+    function isValidOwnerUserUpdate(newData, oldData) {
+      let changed = newData.diff(oldData).affectedKeys();
+      let newActiveMess = ('activeMessId' in newData) ? newData.activeMessId : '';
+      let oldActiveMess = ('activeMessId' in oldData) ? oldData.activeMessId : '';
+      return newData.createdAt == oldData.createdAt
+        && newData.name is string && newData.name.size() >= 1 && newData.name.size() <= 100
+        && newData.phone is string && newData.phone.size() <= 30
+        && newData.email is string && newData.email.size() >= 3 && newData.email.size() <= 254
+        && (!('photoUrl' in newData) || isValidPhotoUrl(newData.photoUrl))
+        && (!('photoData' in newData) || isValidPhotoData(newData.photoData))
+        && changed.hasOnly(['name', 'phone', 'activeMessId', 'photoUrl', 'photoData'])
+        && (
+          !changed.hasAny(['activeMessId'])
+          // Owner setting activeMessId during mess creation (must become active manager in same batch)
+          || (
+            newActiveMess is string
+            && newActiveMess.size() > 0
+            && oldActiveMess == ''
+            && getAfter(memberDoc(newActiveMess, request.auth.uid)).data.status == 'active'
+            && getAfter(memberDoc(newActiveMess, request.auth.uid)).data.role == 'manager'
+          )
+          // Owner clearing activeMessId when leaving an active mess (status becomes 'left' in same batch)
+          || (
+            newActiveMess == ''
+            && oldActiveMess is string
+            && oldActiveMess.size() > 0
+            && getAfter(memberDoc(oldActiveMess, request.auth.uid)).data.status == 'left'
+          )
+        );
+    }
+
+    // 1. users collection: readable by owner or active co-members of the same mess;
+    //    never listable; manager approving a pending join request may only set activeMessId when empty.
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (
+        isOwner(userId)
+        || (
+          'activeMessId' in resource.data
+          && resource.data.activeMessId is string
+          && resource.data.activeMessId.size() > 0
+          && isActiveMemberOf(resource.data.activeMessId)
+          && isUserActiveMemberOf(resource.data.activeMessId, userId)
+        )
+      );
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId) && isValidUserCreate(request.resource.data);
+      allow update: if isValidId(userId) && (
+        (isOwner(userId) && isValidOwnerUserUpdate(request.resource.data, resource.data))
+        || (
+          isSignedIn()
+          && !isOwner(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeMessId'])
+          && request.resource.data.activeMessId is string
+          && request.resource.data.activeMessId.size() > 0
+          && (!('activeMessId' in resource.data) || resource.data.activeMessId == '')
+          && isActiveManagerOf(request.resource.data.activeMessId)
+          && get(/databases/$(database)/documents/join_requests/$(request.resource.data.activeMessId + '_' + userId)).data.status == 'pending'
+          && getAfter(/databases/$(database)/documents/join_requests/$(request.resource.data.activeMessId + '_' + userId)).data.status == 'approved'
+          && getAfter(memberDoc(request.resource.data.activeMessId, userId)).data.status == 'active'
+        )
+        || (
+          isSignedIn()
+          && !isOwner(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeMessId'])
+          && 'activeMessId' in resource.data
+          && resource.data.activeMessId is string
+          && resource.data.activeMessId.size() > 0
+          && request.resource.data.activeMessId == ''
+          && isActiveManagerOf(resource.data.activeMessId)
+          && get(memberDoc(resource.data.activeMessId, userId)).data.role == 'member'
+          && get(memberDoc(resource.data.activeMessId, userId)).data.status == 'active'
+          && getAfter(memberDoc(resource.data.activeMessId, userId)).data.status == 'left'
+        )
+      );
+      allow delete: if false;
+    }
+
+    // 2. messes collection: active members can read; nobody can list; creator can create (a); manager can regenerate inviteCode.
+    match /messes/{messId} {
+      allow get: if isValidId(messId) && isActiveMemberOf(messId);
+      allow list: if false;
+
+      allow create: if isValidId(messId)
+        && isSignedIn()
+        && hasNoActiveMess(request.auth.uid)
+        && request.resource.data.keys().hasAll(['name', 'area', 'createdBy', 'createdAt', 'inviteCode', 'inviteCodeActive'])
+        && request.resource.data.keys().hasOnly(['name', 'area', 'createdBy', 'createdAt', 'inviteCode', 'inviteCodeActive'])
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 100
+        && request.resource.data.area is string && request.resource.data.area.size() >= 1 && request.resource.data.area.size() <= 200
+        && isValidInviteCodeFormat(request.resource.data.inviteCode)
+        && request.resource.data.inviteCodeActive == true
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+        && getAfter(memberDoc(messId, request.auth.uid)).data.role == 'manager'
+        && getAfter(memberDoc(messId, request.auth.uid)).data.status == 'active';
+
+      allow update: if isValidId(messId)
+        && isActiveManagerOf(messId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['inviteCode', 'inviteCodeActive'])
+        && isValidInviteCodeFormat(request.resource.data.inviteCode)
+        && request.resource.data.inviteCodeActive is bool;
+
+      allow delete: if false;
+    }
+
+    // 3. invite_codes collection (b): exact-code lookup only (no listing). Kept in sync on create & regenerate.
+    match /invite_codes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidInviteCodeFormat(code)
+        && request.resource.data.keys().hasAll(['messId', 'active'])
+        && request.resource.data.keys().hasOnly(['messId', 'active'])
+        && request.resource.data.messId is string
+        && isValidId(request.resource.data.messId)
+        && request.resource.data.active == true
+        && (
+          (
+            getAfter(/databases/$(database)/documents/messes/$(request.resource.data.messId)).data.createdBy == request.auth.uid
+            && getAfter(/databases/$(database)/documents/messes/$(request.resource.data.messId)).data.inviteCode == code
+          )
+          || (
+            isActiveManagerOf(request.resource.data.messId)
+            && getAfter(/databases/$(database)/documents/messes/$(request.resource.data.messId)).data.inviteCode == code
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(code)
+        && isActiveManagerOf(resource.data.messId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active'])
+        && request.resource.data.active == false;
+
+      allow delete: if false;
+    }
+
+    // 4. mess_members collection: document ID = messId + "_" + userId.
+    match /mess_members/{memberDocId} {
+      allow get: if isSignedIn()
+        && isValidId(memberDocId)
+        && (resource.data.userId == request.auth.uid || isActiveMemberOf(resource.data.messId));
+      allow list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isActiveMemberOf(resource.data.messId));
+
+      allow create: if isSignedIn()
+        && isValidId(memberDocId)
+        && memberDocId == request.resource.data.messId + '_' + request.resource.data.userId
+        && request.resource.data.keys().hasAll(['messId', 'userId', 'role', 'status', 'joinedAt'])
+        && request.resource.data.keys().hasOnly(['messId', 'userId', 'role', 'status', 'joinedAt', 'userName', 'userPhone', 'userPhotoUrl', 'permanentMealOff'])
+        && (!('userPhotoUrl' in request.resource.data) || isValidPhotoUrl(request.resource.data.userPhotoUrl))
+        && (!('permanentMealOff' in request.resource.data) || isValidMealOffList(request.resource.data.permanentMealOff, 0))
+        && request.resource.data.status == 'active'
+        && request.resource.data.joinedAt is timestamp && request.resource.data.joinedAt <= request.time
+        && (
+          // (a) Creator adding themselves as initial manager during mess creation
+          (
+            request.resource.data.userId == request.auth.uid
+            && request.resource.data.role == 'manager'
+            && getAfter(/databases/$(database)/documents/messes/$(request.resource.data.messId)).data.createdBy == request.auth.uid
+          )
+          // Manager approving a pending join request for another user
+          || (
+            isActiveManagerOf(request.resource.data.messId)
+            && request.resource.data.role == 'member'
+            && get(/databases/$(database)/documents/join_requests/$(request.resource.data.messId + '_' + request.resource.data.userId)).data.status == 'pending'
+            && getAfter(/databases/$(database)/documents/join_requests/$(request.resource.data.messId + '_' + request.resource.data.userId)).data.status == 'approved'
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(memberDocId)
+        && (
+          // Active member updating their own cached profile photo URL
+          (
+            resource.data.userId == request.auth.uid
+            && resource.data.status == 'active'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['userPhotoUrl'])
+            && isValidPhotoUrl(request.resource.data.userPhotoUrl)
+          )
+          // Active member updating their own permanentMealOff list
+          || (
+            resource.data.userId == request.auth.uid
+            && resource.data.status == 'active'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['permanentMealOff'])
+            && isValidMealOffList(request.resource.data.permanentMealOff, 0)
+          )
+          // Member leaving the mess (managers are blocked until they transfer role first)
+          || (
+            resource.data.userId == request.auth.uid
+            && resource.data.role == 'member'
+            && resource.data.status == 'active'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+            && request.resource.data.status == 'left'
+          )
+          // Manager re-activating a former member who had left and submitted a new pending request
+          || (
+            isActiveManagerOf(resource.data.messId)
+            && resource.data.status == 'left'
+            && request.resource.data.status == 'active'
+            && request.resource.data.role == 'member'
+            && request.resource.data.messId == resource.data.messId
+            && request.resource.data.userId == resource.data.userId
+            && (!('userPhotoUrl' in request.resource.data) || isValidPhotoUrl(request.resource.data.userPhotoUrl))
+            && request.resource.data.joinedAt is timestamp && request.resource.data.joinedAt <= request.time
+            && get(/databases/$(database)/documents/join_requests/$(resource.data.messId + '_' + resource.data.userId)).data.status == 'pending'
+            && getAfter(/databases/$(database)/documents/join_requests/$(resource.data.messId + '_' + resource.data.userId)).data.status == 'approved'
+          )
+          // Atomic manager transfer: target becomes 'manager' while old manager simultaneously becomes 'member'
+          || (
+            isActiveManagerOf(resource.data.messId)
+            && resource.data.userId != request.auth.uid
+            && resource.data.role == 'member'
+            && resource.data.status == 'active'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role'])
+            && request.resource.data.role == 'manager'
+            && getAfter(memberDoc(resource.data.messId, request.auth.uid)).data.role == 'member'
+          )
+          // Atomic manager transfer: old manager demotes self to 'member'
+          || (
+            isActiveManagerOf(resource.data.messId)
+            && resource.data.userId == request.auth.uid
+            && resource.data.role == 'manager'
+            && resource.data.status == 'active'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role'])
+            && request.resource.data.role == 'member'
+          )
+          // Manager kicking an active member (must clear user's activeMessId to '' in the same batch)
+          || (
+            isActiveManagerOf(resource.data.messId)
+            && resource.data.userId != request.auth.uid
+            && resource.data.role == 'member'
+            && resource.data.status == 'active'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+            && request.resource.data.status == 'left'
+            && getAfter(/databases/$(database)/documents/users/$(resource.data.userId)).data.activeMessId == ''
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    function isValidCutoffTime(value) {
+      return value is string && (value == '' || value.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$'));
+    }
+
+    function isValidMessSettingsFields(data) {
+      return data.keys().hasAll(['minimumMeal'])
+        && data.keys().hasOnly(['minimumMeal', 'rulesText', 'breakfastCutoff', 'lunchCutoff', 'dinnerCutoff'])
+        && data.minimumMeal is number
+        && data.minimumMeal >= 0
+        && data.minimumMeal <= 500
+        && (!('rulesText' in data) || (data.rulesText is string && data.rulesText.size() <= 2000))
+        && (!('breakfastCutoff' in data) || isValidCutoffTime(data.breakfastCutoff))
+        && (!('lunchCutoff' in data) || isValidCutoffTime(data.lunchCutoff))
+        && (!('dinnerCutoff' in data) || isValidCutoffTime(data.dinnerCutoff));
+    }
+
+    // 5. mess_settings collection: document ID = messId.
+    match /mess_settings/{messId} {
+      allow get: if isValidId(messId) && isActiveMemberOf(messId);
+      allow list: if false;
+
+      allow create: if isValidId(messId)
+        && isSignedIn()
+        && isValidMessSettingsFields(request.resource.data)
+        && (
+          getAfter(/databases/$(database)/documents/messes/$(messId)).data.createdBy == request.auth.uid
+          || isActiveManagerOf(messId)
+        );
+
+      allow update: if isValidId(messId)
+        && isActiveManagerOf(messId)
+        && request.resource.data.keys().hasAll(['minimumMeal'])
+        && request.resource.data.keys().hasOnly(['minimumMeal', 'rulesText', 'breakfastCutoff', 'lunchCutoff', 'dinnerCutoff'])
+        && request.resource.data.minimumMeal is number
+        && request.resource.data.minimumMeal >= 0
+        && (!('rulesText' in request.resource.data) || (request.resource.data.rulesText is string && request.resource.data.rulesText.size() <= 2000))
+        && (!('breakfastCutoff' in request.resource.data) || isValidCutoffTime(request.resource.data.breakfastCutoff))
+        && (!('lunchCutoff' in request.resource.data) || isValidCutoffTime(request.resource.data.lunchCutoff))
+        && (!('dinnerCutoff' in request.resource.data) || isValidCutoffTime(request.resource.data.dinnerCutoff));
+
+      allow delete: if false;
+    }
+
+    // 6. join_requests collection: document ID = messId + "_" + userId.
+    //    (c) Requester with no active mess can create and read their own requests; active members/managers of messId can read; only manager can approve/reject.
+    match /join_requests/{requestId} {
+      allow get: if isSignedIn()
+        && isValidId(requestId)
+        && (resource.data.userId == request.auth.uid || isActiveMemberOf(resource.data.messId));
+      allow list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isActiveMemberOf(resource.data.messId));
+
+      allow create: if isSignedIn()
+        && isValidId(requestId)
+        && requestId == request.resource.data.messId + '_' + request.auth.uid
+        && hasNoActiveMess(request.auth.uid)
+        && request.resource.data.keys().hasAll(['messId', 'userId', 'userName', 'status', 'createdAt', 'decidedBy', 'decidedAt'])
+        && request.resource.data.keys().hasOnly(['messId', 'userId', 'userName', 'userPhone', 'userPhotoUrl', 'status', 'createdAt', 'decidedBy', 'decidedAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.messId is string && isValidId(request.resource.data.messId)
+        && request.resource.data.userName is string && request.resource.data.userName.size() >= 1 && request.resource.data.userName.size() <= 100
+        && (!('userPhotoUrl' in request.resource.data) || isValidPhotoUrl(request.resource.data.userPhotoUrl))
+        && request.resource.data.status == 'pending'
+        && request.resource.data.decidedBy == ''
+        && request.resource.data.decidedAt == null
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(requestId)
+        && (
+          // Manager approving or rejecting a pending request
+          (
+            isActiveManagerOf(resource.data.messId)
+            && resource.data.status == 'pending'
+            && request.resource.data.status in ['approved', 'rejected']
+            && request.resource.data.decidedBy == request.auth.uid
+            && request.resource.data.decidedAt is timestamp && request.resource.data.decidedAt <= request.time
+            && request.resource.data.messId == resource.data.messId
+            && request.resource.data.userId == resource.data.userId
+            && request.resource.data.userName == resource.data.userName
+            && request.resource.data.createdAt == resource.data.createdAt
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'decidedBy', 'decidedAt'])
+          )
+          // Requester re-submitting after previous rejection or leaving
+          || (
+            resource.data.userId == request.auth.uid
+            && resource.data.status != 'pending'
+            && hasNoActiveMess(request.auth.uid)
+            && request.resource.data.status == 'pending'
+            && request.resource.data.decidedBy == ''
+            && request.resource.data.decidedAt == null
+            && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+            && request.resource.data.messId == resource.data.messId
+            && request.resource.data.userId == request.auth.uid
+            && request.resource.data.userName is string && request.resource.data.userName.size() >= 1 && request.resource.data.userName.size() <= 100
+            && (!('userPhotoUrl' in request.resource.data) || isValidPhotoUrl(request.resource.data.userPhotoUrl))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['userName', 'userPhone', 'userPhotoUrl', 'status', 'createdAt', 'decidedBy', 'decidedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 7. manager_transfers collection: active members can read; only current manager can create.
+    match /manager_transfers/{transferId} {
+      allow get: if isSignedIn() && isValidId(transferId) && isActiveMemberOf(resource.data.messId);
+      allow list: if isSignedIn() && isActiveMemberOf(resource.data.messId);
+
+      allow create: if isSignedIn()
+        && isValidId(transferId)
+        && isActiveManagerOf(request.resource.data.messId)
+        && request.resource.data.keys().hasAll(['messId', 'fromUserId', 'toUserId', 'status', 'createdAt', 'completedAt'])
+        && request.resource.data.keys().hasOnly(['messId', 'fromUserId', 'toUserId', 'status', 'createdAt', 'completedAt'])
+        && request.resource.data.fromUserId == request.auth.uid
+        && request.resource.data.toUserId != request.auth.uid
+        && request.resource.data.status in ['pending', 'completed']
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+        && (request.resource.data.completedAt == null || (request.resource.data.completedAt is timestamp && request.resource.data.completedAt <= request.time))
+        && exists(memberDoc(request.resource.data.messId, request.resource.data.toUserId))
+        && get(memberDoc(request.resource.data.messId, request.resource.data.toUserId)).data.status == 'active';
+
+      allow update, delete: if false;
+    }
+
+    // 8. deposits collection: immutable wallet ledger (deposits, deductions, reversals).
+    //    Readable only by active members of the same mess; created only by that mess's active manager;
+    //    entries can never be deleted or have financial fields edited (only empty receiptUrl may be backfilled on retry).
+    function isValidDepositMethod(method, type) {
+      return (type == 'deposit' && method in ['cash', 'bkash', 'nagad', 'bank'])
+        || (type != 'deposit' && method == '');
+    }
+
+    function isValidDepositCreate(data) {
+      return data.keys().hasAll([
+          'messId', 'userId', 'amount', 'method', 'note',
+          'recordedBy', 'type', 'relatedDepositId', 'receiptNo', 'receiptUrl', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'messId', 'userId', 'amount', 'method', 'note',
+          'recordedBy', 'type', 'relatedDepositId', 'receiptNo', 'receiptUrl', 'date', 'createdAt'
+        ])
+        && isValidId(data.messId)
+        && isValidId(data.userId)
+        && isActiveManagerOf(data.messId)
+        && isUserActiveMemberOf(data.messId, data.userId)
+        && data.recordedBy == request.auth.uid
+        && data.type in ['deposit', 'deduction', 'reversal', 'settlement', 'settlement_clear']
+        && data.amount is number
+        && (
+          (data.type in ['deposit', 'deduction', 'reversal'] && data.amount > 0 && data.amount <= 10000000)
+          || (data.type == 'settlement' && data.amount >= 0 && data.amount <= 10000000)
+          || (data.type == 'settlement_clear' && data.amount >= -10000000 && data.amount <= 10000000)
+        )
+        && data.method is string && isValidDepositMethod(data.method, data.type)
+        && data.note is string && data.note.size() <= 300
+        && data.relatedDepositId is string && data.relatedDepositId.size() <= 128
+        && (data.type != 'reversal' || (
+          data.relatedDepositId.size() > 0
+          && exists(/databases/$(database)/documents/deposits/$(data.relatedDepositId))
+          && get(/databases/$(database)/documents/deposits/$(data.relatedDepositId)).data.messId == data.messId
+          && get(/databases/$(database)/documents/deposits/$(data.relatedDepositId)).data.userId == data.userId
+          && get(/databases/$(database)/documents/deposits/$(data.relatedDepositId)).data.amount == data.amount
+          && get(/databases/$(database)/documents/deposits/$(data.relatedDepositId)).data.type != 'reversal'
+        ))
+        && data.receiptNo is string && data.receiptNo.size() <= 64
+        && data.receiptUrl is string && isValidPhotoUrl(data.receiptUrl)
+        && (!('date' in data) || (data.date is string && (data.date == '' || data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))))
+        && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /deposits/{depositId} {
+      allow get: if isSignedIn() && isValidId(depositId) && isActiveMemberOf(resource.data.messId);
+      allow list: if isSignedIn() && isActiveMemberOf(resource.data.messId);
+      allow create: if isSignedIn() && isValidId(depositId) && isValidDepositCreate(request.resource.data);
+      allow update: if isSignedIn()
+        && isValidId(depositId)
+        && isActiveManagerOf(resource.data.messId)
+        && resource.data.type == 'deposit'
+        && resource.data.receiptUrl == ''
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['receiptUrl'])
+        && request.resource.data.receiptUrl is string
+        && request.resource.data.receiptUrl.size() > 0
+        && request.resource.data.receiptUrl.size() <= 2048;
+      allow delete: if false;
+    }
+
+    // 9. settlements collection: monthly meal settlement records.
+    //    Readable only by the member themselves and that mess's active manager;
+    //    created and updated only by that mess's active manager.
+    function isValidSettlementCreate(data) {
+      return data.keys().hasAll([
+          'messId', 'userId', 'month', 'totalDeposits', 'deductionsTotal',
+          'balanceBefore', 'billAmount', 'result', 'totalMeals',
+          'handoverDate', 'status', 'pdfUrl', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'messId', 'userId', 'month', 'totalDeposits', 'deductionsTotal',
+          'balanceBefore', 'billAmount', 'result', 'totalMeals',
+          'handoverDate', 'status', 'pdfUrl', 'createdBy', 'createdAt'
+        ])
+        && isValidId(data.messId)
+        && isValidId(data.userId)
+        && isActiveManagerOf(data.messId)
+        && isUserActiveMemberOf(data.messId, data.userId)
+        && data.createdBy == request.auth.uid
+        && data.month is string && data.month.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.totalDeposits is number
+        && data.deductionsTotal is number
+        && data.balanceBefore is number
+        && data.billAmount is number && data.billAmount >= 0 && data.billAmount <= 10000000
+        && data.result is number && data.result == data.balanceBefore - data.billAmount
+        && data.totalMeals is string && data.totalMeals.size() <= 32
+        && data.handoverDate is string && data.handoverDate.size() >= 1 && data.handoverDate.size() <= 32
+        && data.status == 'pending'
+        && data.pdfUrl is string && isValidPhotoUrl(data.pdfUrl)
+        && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /settlements/{settlementId} {
+      allow get: if isSignedIn()
+        && isValidId(settlementId)
+        && (
+          isActiveManagerOf(resource.data.messId)
+          || (isActiveMemberOf(resource.data.messId) && resource.data.userId == request.auth.uid)
+        );
+      allow list: if isSignedIn()
+        && (
+          isActiveManagerOf(resource.data.messId)
+          || (isActiveMemberOf(resource.data.messId) && resource.data.userId == request.auth.uid)
+        );
+      allow create: if isSignedIn()
+        && isValidId(settlementId)
+        && isValidSettlementCreate(request.resource.data);
+      allow update: if isSignedIn()
+        && isValidId(settlementId)
+        && isActiveManagerOf(resource.data.messId)
+        && (
+          (
+            resource.data.pdfUrl == ''
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pdfUrl'])
+            && request.resource.data.pdfUrl is string
+            && request.resource.data.pdfUrl.size() > 0
+            && request.resource.data.pdfUrl.size() <= 2048
+          )
+          || (
+            resource.data.status == 'pending'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+            && request.resource.data.status == 'completed'
+          )
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastReminderAt'])
+            && request.resource.data.lastReminderAt is timestamp
+            && request.resource.data.lastReminderAt <= request.time
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 10. meals collection: one document per member per day (messId_yyyy-MM-dd_userId).
+    //     Readable by active members of the same mess; created/updated only by that mess's active manager.
+    function isValidMealPayload(data) {
+      return data.keys().hasAll([
+          'messId', 'userId', 'date', 'breakfast', 'lunch', 'dinner', 'guest', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'messId', 'userId', 'date', 'breakfast', 'lunch', 'dinner', 'guest', 'updatedBy', 'updatedAt'
+        ])
+        && isValidId(data.messId)
+        && isValidId(data.userId)
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.breakfast is number && data.breakfast in [0, 0.5, 1, 1.5, 2, 0.0, 1.0, 2.0]
+        && data.lunch is number && data.lunch in [0, 0.5, 1, 1.5, 2, 0.0, 1.0, 2.0]
+        && data.dinner is number && data.dinner in [0, 0.5, 1, 1.5, 2, 0.0, 1.0, 2.0]
+        && data.guest is number && data.guest >= 0 && data.guest <= 50 && (data.guest * 2) == math.floor(data.guest * 2)
+        && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /meals/{mealDocId} {
+      allow get: if isSignedIn() && isValidId(mealDocId) && isActiveMemberOf(resource.data.messId);
+      allow list: if isSignedIn() && isActiveMemberOf(resource.data.messId);
+      allow create: if isSignedIn()
+        && isValidId(mealDocId)
+        && mealDocId == request.resource.data.messId + '_' + request.resource.data.date + '_' + request.resource.data.userId
+        && isValidMealPayload(request.resource.data)
+        && isActiveManagerOf(request.resource.data.messId)
+        && isUserActiveMemberOf(request.resource.data.messId, request.resource.data.userId);
+      allow update: if isSignedIn()
+        && isValidId(mealDocId)
+        && mealDocId == resource.data.messId + '_' + resource.data.date + '_' + resource.data.userId
+        && request.resource.data.messId == resource.data.messId
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.date == resource.data.date
+        && isValidMealPayload(request.resource.data)
+        && isActiveManagerOf(resource.data.messId);
+      allow delete: if false;
+    }
+
+    // 11. bazar_entries collection: one document per bazar trip.
+    //     Readable by active members; created/updated/deleted only by manager.
+    function isValidBazarFields(data, checkActiveBuyers) {
+      return data.keys().hasAll([
+          'messId', 'buyerId', 'date', 'items', 'amount', 'receiptPhotoUrl', 'note', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'messId', 'buyerId', 'buyerIds', 'buyerNames', 'date', 'items', 'amount', 'receiptPhotoUrl', 'receiptPhotoData', 'note', 'createdBy', 'createdAt'
+        ])
+        && isValidId(data.messId)
+        && isValidId(data.buyerId)
+        && (!checkActiveBuyers || isUserActiveMemberOf(data.messId, data.buyerId))
+        && (!('buyerIds' in data) || (
+          data.buyerIds is list
+          && data.buyerIds.size() >= 1
+          && data.buyerIds[0] is string
+          && isValidId(data.buyerIds[0])
+          && (!checkActiveBuyers || isUserActiveMemberOf(data.messId, data.buyerIds[0]))
+          && (data.buyerIds.size() < 2 || (data.buyerIds[1] is string && isValidId(data.buyerIds[1]) && (!checkActiveBuyers || isUserActiveMemberOf(data.messId, data.buyerIds[1]))))
+          && (data.buyerIds.size() < 3 || (data.buyerIds[2] is string && isValidId(data.buyerIds[2]) && (!checkActiveBuyers || isUserActiveMemberOf(data.messId, data.buyerIds[2]))))
+        ))
+        && (!('buyerNames' in data) || (
+          data.buyerNames is list
+          && data.buyerNames.size() >= 1
+          && (!('buyerIds' in data) || data.buyerNames.size() == data.buyerIds.size())
+          && data.buyerNames[0] is string
+          && data.buyerNames[0].size() >= 1
+          && data.buyerNames[0].size() <= 120
+        ))
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.items is string && data.items.size() >= 1 && data.items.size() <= 500
+        && data.amount is number && data.amount > 0 && data.amount <= 10000000
+        && data.receiptPhotoUrl is string && isValidPhotoUrl(data.receiptPhotoUrl)
+        && (!('receiptPhotoData' in data) || isValidPhotoData(data.receiptPhotoData))
+        && data.note is string && data.note.size() <= 300;
+    }
+
+    match /bazar_entries/{entryId} {
+      allow get: if isSignedIn() && isValidId(entryId) && isActiveMemberOf(resource.data.messId);
+      allow list: if isSignedIn() && isActiveMemberOf(resource.data.messId);
+      allow create: if isSignedIn()
+        && isValidId(entryId)
+        && isValidBazarFields(request.resource.data, true)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time
+        && isActiveManagerOf(request.resource.data.messId);
+      allow update: if isSignedIn()
+        && isValidId(entryId)
+        && isActiveManagerOf(resource.data.messId)
+        && isValidBazarFields(
+          request.resource.data,
+          request.resource.data.buyerId != resource.data.buyerId
+            || request.resource.data.get('buyerIds', []) != resource.data.get('buyerIds', [])
+        )
+        && request.resource.data.messId == resource.data.messId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isSignedIn()
+        && isValidId(entryId)
+        && isActiveManagerOf(resource.data.messId);
+    }
+
+    // 12. extra_expenses collection: monthly shared expenses (gas, water, electricity, maid, rent, other).
+    //     Readable by active members of the same mess; created/updated/deleted only by that mess's active manager.
+    function isValidExtraExpenseFields(data) {
+      return data.keys().hasAll([
+          'messId', 'title', 'amount', 'date', 'splitType', 'splitUserIds', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'messId', 'title', 'amount', 'date', 'splitType', 'splitUserIds', 'createdBy', 'createdAt'
+        ])
+        && isValidId(data.messId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.amount is number && data.amount > 0 && data.amount <= 10000000
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.splitType in ['equal', 'custom']
+        && data.splitUserIds is list
+        && (
+          (data.splitType == 'equal' && data.splitUserIds.size() == 0)
+          || (data.splitType == 'custom' && data.splitUserIds.size() >= 1)
+        );
+    }
+
+    match /extra_expenses/{expenseId} {
+      allow get: if isSignedIn() && isValidId(expenseId) && isActiveMemberOf(resource.data.messId);
+      allow list: if isSignedIn() && isActiveMemberOf(resource.data.messId);
+      allow create: if isSignedIn()
+        && isValidId(expenseId)
+        && isValidExtraExpenseFields(request.resource.data)
+        && isActiveManagerOf(request.resource.data.messId)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time;
+      allow update: if isSignedIn()
+        && isValidId(expenseId)
+        && isActiveManagerOf(resource.data.messId)
+        && isValidExtraExpenseFields(request.resource.data)
+        && request.resource.data.messId == resource.data.messId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isSignedIn()
+        && isValidId(expenseId)
+        && isActiveManagerOf(resource.data.messId);
+    }
+
+    // 13. monthly_reports collection: immutable month-end closing reports (messId_yyyy-MM).
+    //     Readable by active members of the same mess (including any new/future manager);
+    //     created once per month only by the active manager; never updated;
+    //     auto-deletable by the active manager once older than 365 days (12 months).
+    function isValidMonthlyReportCreate(data) {
+      return data.keys().hasAll([
+          'messId', 'month', 'messName', 'totalBazar', 'totalMeals', 'mealRate',
+          'totalExtraExpenses', 'handoverDate', 'createdBy', 'createdByName', 'createdAt', 'members'
+        ])
+        && data.keys().hasOnly([
+          'messId', 'month', 'messName', 'totalBazar', 'totalMeals', 'mealRate',
+          'totalExtraExpenses', 'handoverDate', 'createdBy', 'createdByName', 'createdAt', 'members'
+        ])
+        && isValidId(data.messId)
+        && data.month is string && data.month.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.messName is string && data.messName.size() >= 1 && data.messName.size() <= 120
+        && data.totalBazar is number && data.totalBazar >= 0
+        && data.totalMeals is number && data.totalMeals >= 0
+        && data.mealRate is number && data.mealRate >= 0 && data.mealRate <= 1000000
+        && data.totalExtraExpenses is number && data.totalExtraExpenses >= 0
+        && data.handoverDate is string && data.handoverDate.size() >= 1 && data.handoverDate.size() <= 32
+        && data.createdBy == request.auth.uid
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.members is list && data.members.size() >= 1
+        && data.members[0] is map
+        && data.members[0].keys().hasAll(['userId', 'userName', 'totalMeals', 'totalDeposits', 'billAmount', 'result'])
+        && data.members[0].keys().hasOnly(['userId', 'userName', 'totalMeals', 'totalDeposits', 'billAmount', 'result'])
+        && isValidId(data.members[0].userId)
+        && data.members[0].userName is string && data.members[0].userName.size() >= 1 && data.members[0].userName.size() <= 120
+        && data.members[0].totalMeals is number
+        && data.members[0].totalDeposits is number
+        && data.members[0].billAmount is number
+        && data.members[0].result is number;
+    }
+
+    match /monthly_reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && isActiveMemberOf(resource.data.messId);
+      allow list: if isSignedIn() && isActiveMemberOf(resource.data.messId);
+      allow create: if isSignedIn()
+        && isValidId(reportId)
+        && isValidMonthlyReportCreate(request.resource.data)
+        && reportId == request.resource.data.messId + '_' + request.resource.data.month
+        && isActiveManagerOf(request.resource.data.messId);
+      allow update: if false;
+      allow delete: if isSignedIn()
+        && isValidId(reportId)
+        && isActiveManagerOf(resource.data.messId)
+        && resource.data.createdAt is timestamp
+        && request.time >= resource.data.createdAt + duration.value(365, 'd');
+    }
+
+    // 13. notices collection: manager create/pin/delete, active members read.
+    function isValidNoticeCreate(data) {
+      return data.keys().hasAll(['messId', 'title', 'body', 'createdBy', 'createdByName', 'createdAt'])
+        && data.keys().hasOnly(['messId', 'title', 'body', 'createdBy', 'createdByName', 'createdAt', 'pinned'])
+        && data.messId is string && isValidId(data.messId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
+        && (!('pinned' in data) || data.pinned is bool)
+        && data.createdBy == request.auth.uid
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /notices/{noticeId} {
+      allow get: if isSignedIn() && isValidId(noticeId) && isActiveMemberOf(resource.data.messId);
+      allow list: if isSignedIn() && isActiveMemberOf(resource.data.messId);
+      allow create: if isSignedIn()
+        && isValidId(noticeId)
+        && isValidNoticeCreate(request.resource.data)
+        && isActiveManagerOf(request.resource.data.messId);
+      allow update: if isSignedIn()
+        && isValidId(noticeId)
+        && isActiveManagerOf(resource.data.messId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pinned'])
+        && request.resource.data.pinned is bool;
+      allow delete: if isSignedIn() && isValidId(noticeId) && isActiveManagerOf(resource.data.messId);
+    }
+
+    // 14. notifications collection: manager create, active members read, no update/delete.
+    function isValidNotificationCreate(data) {
+      return data.keys().hasAll(['messId', 'title', 'body', 'type', 'createdAt', 'createdBy'])
+        && data.keys().hasOnly(['messId', 'title', 'body', 'type', 'createdAt', 'createdBy', 'targetUserId'])
+        && data.messId is string && isValidId(data.messId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 500
+        && data.type in [
+          'bazar', 'meal', 'meal_off', 'deposit', 'deduction',
+          'settlement', 'month_closed', 'notice', 'member', 'expense', 'settings'
+        ]
+        && (!('targetUserId' in data) || (data.targetUserId is string && (data.targetUserId == '' || isValidId(data.targetUserId))))
+        && data.createdBy == request.auth.uid
+        && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && isActiveMemberOf(resource.data.messId);
+      allow list: if isSignedIn() && isActiveMemberOf(resource.data.messId);
+      allow create: if isSignedIn()
+        && isValidId(notificationId)
+        && isValidNotificationCreate(request.resource.data)
+        && (
+          isActiveManagerOf(request.resource.data.messId)
+          || (
+            isActiveMemberOf(request.resource.data.messId)
+            && request.resource.data.type == 'meal_off'
+            && ('targetUserId' in request.resource.data)
+            && request.resource.data.targetUserId is string
+            && isUserActiveManagerOf(request.resource.data.messId, request.resource.data.targetUserId)
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    // 15. meal_off collection: document ID = messId + "_" + yyyy-MM-dd + "_" + userId.
+    //     Member creates/reads/updates/deletes only their OWN entries; manager reads all, cannot create/update/delete for others.
+    function isValidMealOffCreate(data) {
+      return data.keys().hasAll(['userId', 'messId', 'date', 'mealsOff', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'messId', 'date', 'mealsOff', 'createdAt'])
+        && isValidId(data.messId)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isValidMealOffList(data.mealsOff, 1)
+        && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /meal_off/{mealOffId} {
+      allow get: if isSignedIn()
+        && isValidId(mealOffId)
+        && (
+          isActiveManagerOf(resource.data.messId)
+          || (isActiveMemberOf(resource.data.messId) && resource.data.userId == request.auth.uid)
+        );
+      allow list: if isSignedIn()
+        && (
+          isActiveManagerOf(resource.data.messId)
+          || (isActiveMemberOf(resource.data.messId) && resource.data.userId == request.auth.uid)
+        );
+      allow create: if isSignedIn()
+        && isValidId(mealOffId)
+        && isValidMealOffCreate(request.resource.data)
+        && mealOffId == request.resource.data.messId + '_' + request.resource.data.date + '_' + request.resource.data.userId
+        && isActiveMemberOf(request.resource.data.messId);
+      allow update: if isSignedIn()
+        && isValidId(mealOffId)
+        && isActiveMemberOf(resource.data.messId)
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mealsOff'])
+        && isValidMealOffList(request.resource.data.mealsOff, 1);
+      allow delete: if isSignedIn()
+        && isValidId(mealOffId)
+        && isActiveMemberOf(resource.data.messId)
+        && resource.data.userId == request.auth.uid;
+    }
+
+    // 16. bazar_duties collection: document ID = messId + "_" + yyyy-MM-dd.
+    //     Active members read/list; active manager creates/updates/deletes duty assignments.
+    function isValidBazarDutyFields(data) {
+      return data.keys().hasAll(['messId', 'date', 'assignedUserIds', 'note', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['messId', 'date', 'assignedUserIds', 'note', 'createdBy', 'createdAt'])
+        && isValidId(data.messId)
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.assignedUserIds is list && data.assignedUserIds.size() >= 1 && data.assignedUserIds.size() <= 5
+        && data.assignedUserIds[0] is string && isValidId(data.assignedUserIds[0])
+        && data.note is string && data.note.size() <= 200
+        && data.createdBy == request.auth.uid
+        && data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /bazar_duties/{dutyId} {
+      allow get: if isSignedIn() && isValidId(dutyId) && isActiveMemberOf(resource.data.messId);
+      allow list: if isSignedIn() && isActiveMemberOf(resource.data.messId);
+      allow create: if isSignedIn()
+        && isValidId(dutyId)
+        && dutyId == request.resource.data.messId + '_' + request.resource.data.date
+        && isValidBazarDutyFields(request.resource.data)
+        && isActiveManagerOf(request.resource.data.messId);
+      allow update: if isSignedIn()
+        && isValidId(dutyId)
+        && isActiveManagerOf(resource.data.messId)
+        && request.resource.data.messId == resource.data.messId
+        && request.resource.data.date == resource.data.date
+        && isValidBazarDutyFields(request.resource.data);
+      allow delete: if isSignedIn()
+        && isValidId(dutyId)
+        && isActiveManagerOf(resource.data.messId);
+    }
+
+    // 17. app_config/update document: signed-in users can get it for mandatory update checks;
+    //     collection listing and all client writes are strictly denied.
+    match /app_config/update {
+      allow get: if isSignedIn();
+      allow list, create, update, delete: if false;
+    }
+  }
+}

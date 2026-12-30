@@ -1,0 +1,341 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered AmarMess user account profile stored by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "photoData": { "type": "string" },
+        "activeMessId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "email", "createdAt"]
+    },
+    "Mess": {
+      "title": "Mess",
+      "description": "A shared bachelor housing mess document.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "area": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "inviteCode": { "type": "string" },
+        "inviteCodeActive": { "type": "boolean" }
+      },
+      "required": ["name", "area", "createdBy", "createdAt", "inviteCode", "inviteCodeActive"]
+    },
+    "InviteCode": {
+      "title": "InviteCode",
+      "description": "Private exact-match invitation code lookup mapping.",
+      "type": "object",
+      "properties": {
+        "messId": { "type": "string" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["messId", "active"]
+    },
+    "MessMemberDoc": {
+      "title": "MessMemberDoc",
+      "description": "Membership record keyed by messId_userId.",
+      "type": "object",
+      "properties": {
+        "messId": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userPhone": { "type": "string" },
+        "userPhotoUrl": { "type": "string" },
+        "role": { "type": "string", "enum": ["manager", "member"] },
+        "status": { "type": "string", "enum": ["active", "left"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messId", "userId", "role", "status", "joinedAt"]
+    },
+    "JoinRequestDoc": {
+      "title": "JoinRequestDoc",
+      "description": "Join request keyed by messId_userId.",
+      "type": "object",
+      "properties": {
+        "messId": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userPhone": { "type": "string" },
+        "userPhotoUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "decidedBy": { "type": "string" },
+        "decidedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messId", "userId", "userName", "status", "createdAt", "decidedBy", "decidedAt"]
+    },
+    "MessSettings": {
+      "title": "MessSettings",
+      "description": "Settings for a mess keyed by messId.",
+      "type": "object",
+      "properties": {
+        "minimumMeal": { "type": "number" }
+      },
+      "required": ["minimumMeal"]
+    },
+    "ManagerTransfer": {
+      "title": "ManagerTransfer",
+      "description": "Audit log of manager handover events.",
+      "type": "object",
+      "properties": {
+        "messId": { "type": "string" },
+        "fromUserId": { "type": "string" },
+        "toUserId": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "completed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messId", "fromUserId", "toUserId", "status", "createdAt", "completedAt"]
+    },
+    "DepositEntry": {
+      "title": "DepositEntry",
+      "description": "Immutable wallet ledger entry for deposits, deductions, and reversals.",
+      "type": "object",
+      "properties": {
+        "messId": { "type": "string" },
+        "userId": { "type": "string" },
+        "amount": { "type": "number" },
+        "method": { "type": "string", "enum": ["", "cash", "bkash", "nagad", "bank"] },
+        "note": { "type": "string" },
+        "recordedBy": { "type": "string" },
+        "type": { "type": "string" },
+        "relatedDepositId": { "type": "string" },
+        "receiptNo": { "type": "string" },
+        "receiptUrl": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messId", "userId", "amount", "method", "note", "recordedBy", "type", "relatedDepositId", "receiptNo", "receiptUrl", "createdAt"]
+    },
+    "MonthlySettlement": {
+      "title": "MonthlySettlement",
+      "description": "Monthly meal settlement statement per member.",
+      "type": "object",
+      "properties": {
+        "messId": { "type": "string" },
+        "userId": { "type": "string" },
+        "month": { "type": "string" },
+        "totalDeposits": { "type": "number" },
+        "deductionsTotal": { "type": "number" },
+        "balanceBefore": { "type": "number" },
+        "billAmount": { "type": "number" },
+        "result": { "type": "number" },
+        "totalMeals": { "type": "string" },
+        "handoverDate": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "completed"] },
+        "pdfUrl": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "messId", "userId", "month", "totalDeposits", "deductionsTotal",
+        "balanceBefore", "billAmount", "result", "totalMeals", "handoverDate",
+        "status", "pdfUrl", "createdBy", "createdAt"
+      ]
+    },
+    "MealRecord": {
+      "title": "MealRecord",
+      "description": "Daily meal count for a member keyed by messId_date_userId.",
+      "type": "object",
+      "properties": {
+        "messId": { "type": "string" },
+        "userId": { "type": "string" },
+        "date": { "type": "string" },
+        "breakfast": { "type": "number" },
+        "lunch": { "type": "number" },
+        "dinner": { "type": "number" },
+        "guest": { "type": "number" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messId", "userId", "date", "breakfast", "lunch", "dinner", "guest", "updatedBy", "updatedAt"]
+    },
+    "BazarEntryDoc": {
+      "title": "BazarEntryDoc",
+      "description": "A bazar expense trip entry for a mess.",
+      "type": "object",
+      "properties": {
+        "messId": { "type": "string" },
+        "buyerId": { "type": "string" },
+        "date": { "type": "string" },
+        "items": { "type": "string" },
+        "amount": { "type": "number" },
+        "receiptPhotoUrl": { "type": "string" },
+        "receiptPhotoData": { "type": "string" },
+        "note": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messId", "buyerId", "date", "items", "amount", "receiptPhotoUrl", "note", "createdBy", "createdAt"]
+    },
+    "ExtraExpenseDoc": {
+      "title": "ExtraExpenseDoc",
+      "description": "An extra mess expense (utility, maid, rent, etc.) split equally or among custom members.",
+      "type": "object",
+      "properties": {
+        "messId": { "type": "string" },
+        "title": { "type": "string" },
+        "amount": { "type": "number" },
+        "date": { "type": "string" },
+        "splitType": { "type": "string", "enum": ["equal", "custom"] },
+        "splitUserIds": { "type": "array", "items": { "type": "string" } },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messId", "title", "amount", "date", "splitType", "splitUserIds", "createdBy", "createdAt"]
+    },
+    "MonthlyReportMember": {
+      "title": "MonthlyReportMember",
+      "description": "Per-member breakdown inside a saved monthly report.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "totalMeals": { "type": "number" },
+        "totalDeposits": { "type": "number" },
+        "billAmount": { "type": "number" },
+        "result": { "type": "number" }
+      },
+      "required": ["userId", "userName", "totalMeals", "totalDeposits", "billAmount", "result"]
+    },
+    "MonthlyReport": {
+      "title": "MonthlyReport",
+      "description": "Immutable month-end financial report closing a mess month, keyed by messId_month.",
+      "type": "object",
+      "properties": {
+        "messId": { "type": "string" },
+        "month": { "type": "string" },
+        "messName": { "type": "string" },
+        "totalBazar": { "type": "number" },
+        "totalMeals": { "type": "number" },
+        "mealRate": { "type": "number" },
+        "totalExtraExpenses": { "type": "number" },
+        "handoverDate": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "members": { "type": "array", "items": { "$ref": "#/entities/MonthlyReportMember" } }
+      },
+      "required": [
+        "messId", "month", "messName", "totalBazar", "totalMeals", "mealRate",
+        "totalExtraExpenses", "handoverDate", "createdBy", "createdByName", "createdAt", "members"
+      ]
+    },
+    "NoticeDoc": {
+      "title": "NoticeDoc",
+      "description": "Mess notice posted by the active manager.",
+      "type": "object",
+      "properties": {
+        "messId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messId", "title", "body", "createdBy", "createdByName", "createdAt"]
+    },
+    "NotificationDoc": {
+      "title": "NotificationDoc",
+      "description": "In-app notification entry written when a manager performs an action.",
+      "type": "object",
+      "properties": {
+        "messId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "type": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string" }
+      },
+      "required": ["messId", "title", "body", "type", "createdAt", "createdBy"]
+    },
+    "AppUpdateConfig": {
+      "title": "AppUpdateConfig",
+      "description": "Developer-managed mandatory app update configuration at app_config/update.",
+      "type": "object",
+      "properties": {
+        "latestVersionCode": { "type": "integer" },
+        "latestVersionName": { "type": "string" },
+        "minRequiredVersionCode": { "type": "integer" },
+        "downloadUrl": { "type": "string" },
+        "forceUpdate": { "type": "boolean" },
+        "releaseNotesBn": { "type": "string" },
+        "releaseNotesEn": { "type": "string" }
+      },
+      "required": ["latestVersionCode", "latestVersionName", "downloadUrl", "forceUpdate"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile readable by owner or active co-members of the same mess."
+    },
+    "/messes/{messId}": {
+      "schema": { "$ref": "#/entities/Mess" },
+      "description": "Private mess record readable only by active members."
+    },
+    "/invite_codes/{code}": {
+      "schema": { "$ref": "#/entities/InviteCode" },
+      "description": "Exact-code invite lookup document."
+    },
+    "/mess_members/{memberDocId}": {
+      "schema": { "$ref": "#/entities/MessMemberDoc" },
+      "description": "Membership records keyed by messId_userId."
+    },
+    "/join_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/JoinRequestDoc" },
+      "description": "Join requests keyed by messId_userId."
+    },
+    "/mess_settings/{messId}": {
+      "schema": { "$ref": "#/entities/MessSettings" },
+      "description": "Mess settings keyed by messId."
+    },
+    "/manager_transfers/{transferId}": {
+      "schema": { "$ref": "#/entities/ManagerTransfer" },
+      "description": "Manager role transfer records."
+    },
+    "/deposits/{depositId}": {
+      "schema": { "$ref": "#/entities/DepositEntry" },
+      "description": "Mess wallet ledger entries readable by active mess members and writable only by the mess manager."
+    },
+    "/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/MonthlySettlement" },
+      "description": "Monthly settlement statements readable by the member or active mess manager, writable only by the active mess manager."
+    },
+    "/meals/{mealDocId}": {
+      "schema": { "$ref": "#/entities/MealRecord" },
+      "description": "Daily meal records readable by active mess members and writable only by the active mess manager."
+    },
+    "/bazar_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/BazarEntryDoc" },
+      "description": "Mess bazar entries readable by active members, created by active members for themselves (or anyone by manager), and updated/deleted only by manager."
+    },
+    "/extra_expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExtraExpenseDoc" },
+      "description": "Extra mess expenses readable by active mess members and created/updated/deleted only by the active mess manager."
+    },
+    "/monthly_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/MonthlyReport" },
+      "description": "Immutable month-end closing reports keyed by messId_month; readable by all active mess members including future managers, retained for 12 months (1 year), never updated, and auto-deleted by the active manager once older than 365 days."
+    },
+    "/notices/{noticeId}": {
+      "schema": { "$ref": "#/entities/NoticeDoc" },
+      "description": "Mess notice board posts readable by active mess members and created/deleted only by the active mess manager."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationDoc" },
+      "description": "In-app mess activity notifications readable by active mess members and created only by the active mess manager."
+    },
+    "/app_config/update": {
+      "schema": { "$ref": "#/entities/AppUpdateConfig" },
+      "description": "Read-only app update configuration fetched after sign-in to enforce mandatory APK updates."
+    }
+  }
+}

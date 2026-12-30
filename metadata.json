@@ -1,0 +1,6 @@
+{
+  "name": "AmarMess",
+  "description": "Shared bachelor housing (mess) management app for Bangladesh with Fresh Green Minimal UI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
